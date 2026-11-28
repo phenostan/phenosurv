@@ -24,6 +24,9 @@ import pandas as pd
 from phenosurv import ThreshSurvGDD
 
 TEST_DATA = Path("tests", "data", "testdata.json")
+EVENTS_CSV = Path("tests", "data", "testdata_events.csv")
+TEMPS_CSV = Path("tests", "data", "testdata_temps.csv")
+PRED_COLUMNS = ["pred_mean", "pred_median", "pred_lower", "pred_upper"]
 SUMMARY_COLUMNS = [
     "Mean", "MCSE", "StdDev", "5%", "50%", "95%",
     "ESS_bulk", "ESS_tail", "R_hat",
@@ -287,23 +290,43 @@ class FittedModelTests:
 
     def test_predict_defaults_to_training_data(self):
         pred = self.m.predict(seed=1)
-        self.assertIsInstance(pred, np.ndarray)
+        self.assertIsInstance(pred, pd.DataFrame)
         self.assertEqual(pred.shape, (self.n_draws, self.data["N"]))
+
+    def test_predict_rows_are_labelled_draws(self):
+        pred = self.m.predict(seed=1)
+        self.assertEqual(pred.index.name, "draw")
+        self.assertEqual(list(pred.index), list(range(self.n_draws)))
+
+    def test_predict_columns_are_labelled_events(self):
+        # Stan-layout data has no labels of its own: site-years and
+        # genotypes are their 1-based codes, events their 0-based position.
+        pred = self.m.predict(seed=1)
+        self.assertEqual(
+            list(pred.columns.names), ["site_year", "genotype", "event_id"]
+        )
+        site_year = np.repeat(
+            np.arange(1, self.data["N_site_years"] + 1), self.data["N_events"]
+        )
+        expected = list(zip(
+            site_year, self.data["genotype"], range(self.data["N"])
+        ))
+        self.assertEqual(list(pred.columns), expected)
 
     def test_predict_accepts_dict_and_path(self):
         from_dict = self.m.predict(data=self.data, seed=1)
         from_path = self.m.predict(data=str(TEST_DATA), seed=1)
-        np.testing.assert_array_equal(from_dict, from_path)
+        pd.testing.assert_frame_equal(from_dict, from_path)
 
     def test_predictions_are_integer_days_within_window(self):
         pred = self.m.predict(seed=1)
-        self.assertTrue(np.issubdtype(pred.dtype, np.integer))
+        self.assertTrue(all(np.issubdtype(t, np.integer) for t in pred.dtypes))
         precursors = np.asarray(self.data["precursor_events"])
-        self.assertTrue(np.all(pred >= precursors))
-        self.assertTrue(np.all(pred <= max(self.data["N_days"])))
+        self.assertTrue(np.all(pred.to_numpy() >= precursors))
+        self.assertTrue(np.all(pred.to_numpy() <= max(self.data["N_days"])))
 
     def test_predict_is_reproducible_with_seed(self):
-        np.testing.assert_array_equal(
+        pd.testing.assert_frame_equal(
             self.m.predict(seed=42), self.m.predict(seed=42)
         )
 
@@ -311,7 +334,64 @@ class FittedModelTests:
         new = self._first_site_year()
         pred = self.m.predict(data=new, seed=1)
         self.assertEqual(pred.shape, (self.n_draws, new["N"]))
-        self.assertTrue(np.all(pred >= np.asarray(new["precursor_events"])))
+        self.assertTrue(
+            np.all(pred.to_numpy() >= np.asarray(new["precursor_events"]))
+        )
+
+    # predict(summarize=True) -------------------------------------------
+
+    def test_summarize_gives_one_row_per_event(self):
+        summary = self.m.predict(seed=1, summarize=True)
+        self.assertIsInstance(summary, pd.DataFrame)
+        self.assertEqual(len(summary), self.data["N"])
+        self.assertEqual(summary.index.name, "event_id")
+        self.assertEqual(
+            list(summary.columns),
+            ["site_year", "genotype", "precursor", "event"] + PRED_COLUMNS,
+        )
+        np.testing.assert_array_equal(summary["event"], self.data["events"])
+        np.testing.assert_array_equal(
+            summary["precursor"], self.data["precursor_events"]
+        )
+
+    def test_summarize_matches_the_draws(self):
+        draws = self.m.predict(seed=1)
+        summary = self.m.predict(seed=1, summarize=True)
+        values = draws.to_numpy()
+        np.testing.assert_allclose(summary["pred_mean"], values.mean(axis=0))
+        np.testing.assert_allclose(
+            summary["pred_median"], np.median(values, axis=0)
+        )
+        np.testing.assert_allclose(
+            summary["pred_lower"], np.quantile(values, 0.05, axis=0)
+        )
+        np.testing.assert_allclose(
+            summary["pred_upper"], np.quantile(values, 0.95, axis=0)
+        )
+
+    def test_summarize_interval_width(self):
+        wide = self.m.predict(seed=1, summarize=True, interval=0.9)
+        narrow = self.m.predict(seed=1, summarize=True, interval=0.5)
+        self.assertTrue(np.all(narrow["pred_lower"] >= wide["pred_lower"]))
+        self.assertTrue(np.all(narrow["pred_upper"] <= wide["pred_upper"]))
+        self.assertTrue(np.all(wide["pred_lower"] <= wide["pred_median"]))
+        self.assertTrue(np.all(wide["pred_median"] <= wide["pred_upper"]))
+        self.assertEqual(wide.attrs["interval"], 0.9)
+
+    def test_summarize_rejects_bad_interval(self):
+        for interval in (0, 1, 1.5, -0.1):
+            with self.subTest(interval=interval):
+                with self.assertRaisesRegex(ValueError, "interval"):
+                    self.m.predict(summarize=True, interval=interval)
+
+    def test_summarize_new_data_has_no_event_column(self):
+        summary = self.m.predict(self._first_site_year(), summarize=True)
+        self.assertNotIn("event", summary.columns)
+
+    def test_retrodictive_intervals_cover_most_observed_events(self):
+        s = self.m.predict(seed=1, summarize=True)
+        covered = (s["event"] >= s["pred_lower"]) & (s["event"] <= s["pred_upper"])
+        self.assertGreaterEqual(covered.mean(), 0.75)
 
     def test_predict_does_not_mutate_input(self):
         new = self._first_site_year()
@@ -323,16 +403,18 @@ class FittedModelTests:
         # Fitted to simulated data, the posterior mean prediction should be
         # close to the observed event days on average.
         pred = self.m.predict(seed=1)
-        mae = np.mean(
-            np.abs(pred.mean(axis=0) - np.asarray(self.data["events"]))
-        )
+        mae = np.mean(np.abs(
+            pred.to_numpy().mean(axis=0) - np.asarray(self.data["events"])
+        ))
         self.assertLess(mae, 15)
 
     def test_warmer_temperatures_predict_earlier_events(self):
         warm = {k: v for k, v in self.data.items() if k != "events"}
         warm["obs_temps"] = [t + 2.0 for t in self.data["obs_temps"]]
-        observed = np.median(self.m.predict(seed=1), axis=0)
-        warmer = np.median(self.m.predict(data=warm, seed=1), axis=0)
+        observed = np.median(self.m.predict(seed=1).to_numpy(), axis=0)
+        warmer = np.median(
+            self.m.predict(data=warm, seed=1).to_numpy(), axis=0
+        )
         self.assertTrue(np.all(warmer <= observed))
         self.assertLess(warmer.mean(), observed.mean())
 
@@ -343,6 +425,65 @@ class TestStanliFitted(FittedModelTests, unittest.TestCase):
     def test_fit_obj_is_stanli_fit(self):
         import stanli
         self.assertIsInstance(self.m.fit_obj, stanli.Fit)
+
+
+class TestTidyFitted(unittest.TestCase):
+    """A fit to tidy data frames: predictions carry the user's labels."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.events = pd.read_csv(EVENTS_CSV).set_index("plant")
+        cls.temps = pd.read_csv(TEMPS_CSV)
+        cls.n_draws = FIT_ARGS["chains"] * FIT_ARGS["iter_sampling"]
+        cls.m = ThreshSurvGDD().fit(
+            cls.events, cls.temps, site_year=["site", "year"], **FIT_ARGS
+        )
+
+    def test_genotypes_are_the_users_labels(self):
+        self.assertEqual(self.m.genotypes, ["G1", "G2", "G3"])
+
+    def test_predict_columns_carry_user_labels(self):
+        pred = self.m.predict(seed=1)
+        self.assertEqual(
+            list(pred.columns.names), ["site", "year", "genotype", "plant"]
+        )
+        self.assertEqual(pred.columns[0], ("A", 2024, "G1", "P01"))
+        self.assertEqual(pred.shape, (self.n_draws, len(self.events)))
+
+    def test_summarize_keeps_user_columns_and_index(self):
+        events = self.events.assign(treatment="control")
+        summary = self.m.predict(events, self.temps, seed=1, summarize=True)
+        pd.testing.assert_index_equal(summary.index, events.index)
+        pd.testing.assert_frame_equal(
+            summary[events.columns], events, check_dtype=False
+        )
+        self.assertEqual(list(summary.columns[-4:]), PRED_COLUMNS)
+
+    def test_predictions_follow_input_row_order(self):
+        shuffled = self.events.sample(frac=1, random_state=3)
+        a = self.m.predict(seed=1, summarize=True)
+        b = self.m.predict(shuffled, self.temps, seed=1, summarize=True)
+        self.assertEqual(list(b.index), list(shuffled.index))
+        # Per-plant medians agree up to Monte Carlo error.
+        diff = (b["pred_median"] - a.loc[b.index, "pred_median"]).abs()
+        self.assertLess(diff.max(), 6)
+
+    def test_predicted_days_are_in_the_users_day_numbers(self):
+        # Shifting every day number by 100 (temperatures and events) shifts
+        # the predictions by exactly 100.
+        events = self.events.assign(
+            precursor=self.events.precursor + 100, event=self.events.event + 100
+        )
+        temps = self.temps.assign(doy=self.temps.doy + 100)
+        a = self.m.predict(seed=1)
+        b = self.m.predict(events, temps, seed=1)
+        np.testing.assert_array_equal(b.to_numpy(), a.to_numpy() + 100)
+
+    def test_predict_new_data_without_event_column(self):
+        new = self.events.drop(columns="event")
+        summary = self.m.predict(new, self.temps, seed=1, summarize=True)
+        self.assertNotIn("event", summary.columns)
+        self.assertEqual(len(summary), len(new))
 
 
 @needs_cmdstan
@@ -388,7 +529,8 @@ class TestBackendsAgree(unittest.TestCase):
         ps = self.fits["stanli"].predict(seed=1)
         pc = self.fits["cmdstan"].predict(seed=1)
         np.testing.assert_allclose(
-            np.median(ps, axis=0), np.median(pc, axis=0), atol=3
+            np.median(ps.to_numpy(), axis=0),
+            np.median(pc.to_numpy(), axis=0), atol=3,
         )
 
 
