@@ -6,6 +6,11 @@ posterior draws. Model classes such as `ThreshSurvGDD` choose a backend and
 never call stanli or cmdstanpy directly for these steps.
 """
 
+import hashlib
+import os
+import sys
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 
@@ -15,6 +20,38 @@ SUMMARY_COLUMNS = [
     "ESS_bulk", "ESS_tail", "R_hat",
 ]
 _MAX_SEED = 2**31 - 1
+
+
+def cache_root() -> Path:
+    """
+    Per-user cache for compiled CmdStan models.
+
+    Set PHENOSURV_CACHE_DIR to override. Otherwise %LOCALAPPDATA%/phenosurv
+    on Windows and $XDG_CACHE_HOME/phenosurv (default ~/.cache/phenosurv)
+    elsewhere.
+    """
+    if os.environ.get("PHENOSURV_CACHE_DIR"):
+        return Path(os.environ["PHENOSURV_CACHE_DIR"])
+    if sys.platform == "win32" and os.environ.get("LOCALAPPDATA"):
+        return Path(os.environ["LOCALAPPDATA"]) / "phenosurv"
+    base = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
+    return Path(base) / "phenosurv"
+
+
+def cmdstan_build_dir(code: str, cmdstan_path: str, prefix: str,
+                      root: Path) -> Path:
+    """
+    Build directory for one model in one environment.
+
+    A CmdStan executable links to libraries of the environment that built
+    it, so builds are keyed by the model code, the CmdStan install and the
+    Python environment (`sys.prefix`). Changing any of them gives a fresh
+    build instead of reusing a stale one.
+    """
+    key = hashlib.sha256(
+        "\0".join((code, str(cmdstan_path), str(prefix))).encode()
+    ).hexdigest()[:16]
+    return Path(root) / key
 
 
 class _StanliBackend:
@@ -92,7 +129,7 @@ class _CmdStanBackend:
         # Check for CmdStan before trying to compile, which would otherwise
         # fail with a less helpful error.
         try:
-            cmdstanpy.cmdstan_path()
+            cmdstan_path = cmdstanpy.cmdstan_path()
         except ValueError as e:
             raise RuntimeError(
                 "backend=\"cmdstan\" needs CmdStan and a C++ toolchain, but "
@@ -101,7 +138,18 @@ class _CmdStanBackend:
                 ", or use the default backend=\"stanli\"."
             ) from e
         self._cmdstanpy = cmdstanpy
-        self.model = cmdstanpy.CmdStanModel(stan_file=stan_file)
+        # cmdstanpy writes the executable next to the .stan file, so compile
+        # a copy in a per-environment cache: the installed package may be
+        # read-only, and environments must not share executables.
+        code = stan_file.read_text()
+        build_dir = cmdstan_build_dir(
+            code, cmdstan_path, sys.prefix, cache_root()
+        )
+        build_dir.mkdir(parents=True, exist_ok=True)
+        build_file = build_dir / stan_file.name
+        if not build_file.is_file() or build_file.read_text() != code:
+            build_file.write_text(code)
+        self.model = cmdstanpy.CmdStanModel(stan_file=build_file)
 
     def sample(self, data, chains, iter_warmup, iter_sampling, seed,
                show_progress, **kwargs):
