@@ -63,23 +63,29 @@ phenosurv checks for cmdstanpy and CmdStan when you create the model, before com
 ## Quick start
 
 ```python
+import pandas as pd
 from phenosurv import ThreshSurvGDD
 
+events = pd.read_csv("tests/data/testdata_events.csv")   # one row per plant
+temps = pd.read_csv("tests/data/testdata_temps.csv")     # one row per site-year day
+
 model = ThreshSurvGDD()                          # stanli backend; or ThreshSurvGDD(backend="cmdstan")
-model.fit("tests/data/testdata.json", seed=1)    # dict or path to a JSON file; runs 4 MCMC chains
+model.fit(events, temps, site_year=["site", "year"], seed=1)   # runs 4 MCMC chains
 print(model.diagnose())                          # sampler health check
 print(model.summary())                           # pandas DataFrame of posterior summaries
-pred = model.predict(new_data, seed=2)           # (n_draws, N) array of predicted event days
+model.predict(seed=2, summarize=True)            # one row per plant: observed day, predictive median and 90% interval
+model.predict(new_events, new_temps, seed=2)     # every posterior draw for new data (draws x plants)
 ```
 
 | Method | What it does | Returns |
 | --- | --- | --- |
 | `ThreshSurvGDD(backend="stanli")` | Sets up the model. `backend="cmdstan"` checks for and compiles with CmdStan instead | the model |
 | `print_code()` | Prints the Stan model | `None` |
-| `fit(data, chains=4, iter_warmup=1000, iter_sampling=1000, seed=None, show_progress=True, **kwargs)` | Draws posterior samples with NUTS. Calling it again replaces the previous fit. Extra arguments go to the backend's sampler with its own names: [`stanli.Model.sample`](https://github.com/seantalts/stanli/blob/main/python/README.md#api-reference) (e.g. `delta`, `max_depth`) or [`CmdStanModel.sample`](https://mc-stan.org/cmdstanpy/api.html#cmdstanpy.CmdStanModel.sample) (e.g. `adapt_delta`, `max_treedepth`) | `self` |
+| `fit(data, temps=None, site_year="site_year", chains=4, iter_warmup=1000, iter_sampling=1000, seed=None, show_progress=True, **kwargs)` | Checks the data (see [Data format](#data-format)), then draws posterior samples with NUTS. Calling it again replaces the previous fit. `data` is a DataFrame of events (or Stan-layout data); arguments after `temps` are keyword-only. Extra arguments go to the backend's sampler with its own names: [`stanli.Model.sample`](https://github.com/seantalts/stanli/blob/main/python/README.md#api-reference) (e.g. `delta`, `max_depth`) or [`CmdStanModel.sample`](https://mc-stan.org/cmdstanpy/api.html#cmdstanpy.CmdStanModel.sample) (e.g. `adapt_delta`, `max_treedepth`) | `self` |
 | `diagnose()` | Checks divergences, tree depth, E-BFMI, R-hat and effective sample size | `str` |
 | `summary()` | Mean, MCSE, SD, 5/50/95% quantiles, bulk and tail ESS, and R-hat for every quantity. Same columns for both backends | `pandas.DataFrame` |
-| `predict(data=None, seed=None)` | Predicts event days for new data (`events` may be omitted) or, by default, for the fitted data | `numpy` int array, shape `(n_draws, N)`: rows are posterior draws, columns are events in the order of `data` |
+| `predict(data=None, temps=None, seed=None, summarize=False, interval=0.9)` | Predicts event days for new data (the `event` column may be omitted) or, by default, for the fitted data. Site-years may be new; genotypes must be ones the model was fitted to | `pandas.DataFrame`, see [Predictions](#predictions) |
+| `genotypes` (attribute) | Genotype labels in model order: `Psi0[g]` in `summary()` belongs to `model.genotypes[g - 1]` | `list` |
 
 The backend's own fit object is available as `model.fit_obj` (a `stanli.Fit` or `cmdstanpy.CmdStanMCMC`), for example for `model.fit_obj.to_arviz()` (stanli) or ArviZ's `from_cmdstanpy` (CmdStan).
 
@@ -87,7 +93,53 @@ Planned (see issue #2): `posterior()`, `visualize()`, `report()`.
 
 ### Data format
 
-Data is a dict (or JSON file) in the layout the Stan program expects. Site-years have different numbers of days and events, so each kind of value is concatenated into one flat array, and `*_start_idxs` give where each site-year begins. **All indices and day numbers are 1-based**, since Stan counts from 1.
+`fit()` and `predict()` take two tidy tables (pandas DataFrames), the way you would record the data in the field:
+
+**`events`: one row per plant** (or other individual)
+
+| Column | Meaning |
+| --- | --- |
+| site-year column(s) | Which site-year the plant grew in. One column (default name `site_year`) or several, e.g. `site_year=["site", "year"]`. Any labels (text or numbers) |
+| `genotype` | The plant's genotype. Any labels; `model.genotypes` lists them in model order (sorted) |
+| `precursor` | Day forcing starts (e.g. planting), as a whole day number such as day of year |
+| `event` | Day the event happened (e.g. flowering); must be after `precursor`. Required by `fit()`, optional for `predict()` |
+| anything else | Allowed and kept (e.g. a plant id or treatment). They are carried through to `predict(summarize=True)` |
+
+The index of `events` labels each plant in the predictions, so setting a plant id as the index (`events.set_index("plant")`) is useful. It must be unique.
+
+**`temps`: one row per site-year per day**
+
+| Column | Meaning |
+| --- | --- |
+| site-year column(s) | Same column(s) as in `events` |
+| `doy` | Day number, in the same units as `precursor` and `event` |
+| `temp` | Daily mean temperature (°C) |
+
+```
+events                                          temps
+site  year  plant  genotype  precursor  event   site  year  doy   temp
+A     2024  P01    G1        136        202     A     2024    1   0.41
+A     2024  P02    G1        132        188     A     2024    2   2.38
+...                                             ...
+```
+
+Each site-year needs a temperature for every day from its first to its last day, with no gaps or duplicates. The series does not have to start on day 1, but it must cover every plant's precursor and event day. Rows can be in any order, and site-years in `temps` without any plants are ignored. Every day number is a whole number, but it can be stored as a float (e.g. `152.0`), which is how pandas reads a column with missing values.
+
+phenosurv checks all of this before running Stan and raises a `TypeError` or `ValueError` that names the column, site-year, day or row at fault. For example, if day 201 of site A in 2024 is missing:
+
+```
+ValueError: temps has a gap in the temperatures for site-year ('A', 2024): missing day(s) 201. Each site-year
+needs one temperature for every day from its first to its last day; fill or interpolate gaps first.
+```
+
+Behind the scenes, phenosurv converts the two tables to the layout the Stan program expects (temperatures of all site-years concatenated into one array, events grouped by site-year, start indices into both, genotype codes `1..N_geno` and day numbers counted from the start of each temperature series). It converts the predictions back to your day numbers and rows. `model.data` holds the converted Stan data.
+
+`tests/data/testdata_events.csv` and `tests/data/testdata_temps.csv` are a complete example, simulated by `scripts/simulate_testdata.py` from the known parameter values in `tests/data/testdata_truth.json`.
+
+<details>
+<summary>Advanced: data already in the Stan layout</summary>
+
+`fit()` and `predict()` also accept the Stan program's own data layout, as a dict or a path to a JSON file (`tests/data/testdata.json` is the test data in this layout). It is checked the same way, including that the start indices agree with the counts. In predictions its site-years are numbered from 1, genotypes are their codes and events are labelled `event_id` from 0. **All indices and day numbers are 1-based**, since Stan counts from 1.
 
 | Field | Shape | Meaning |
 | --- | --- | --- |
@@ -95,37 +147,71 @@ Data is a dict (or JSON file) in the layout the Stan program expects. Site-years
 | `obs_temps` | `N_obs_temps` | Daily mean temperature (°C) for every site-year, concatenated |
 | `N_days`, `temp_start_idxs` | `N_site_years` | Days in each site-year, and where its temperatures start in `obs_temps` |
 | `N` | int | Number of events (e.g. individual plants) |
-| `precursor_events`, `events` | `N` | Day of year forcing starts (e.g. planting) and the event happens (e.g. flowering). Grouped by site-year |
+| `precursor_events`, `events` | `N` | Day forcing starts (e.g. planting) and the event happens (e.g. flowering), counted from the first day of the site-year's temperatures. Grouped by site-year. `events` is optional for `predict()` |
 | `N_events`, `event_start_idxs` | `N_site_years` | Events in each site-year, and where they start in the event arrays |
 | `N_geno`, `genotype` | int, `N` | Number of genotypes, and the genotype (1..`N_geno`) of each event |
-| `N_temp_grid`, `temp_grid` | int, `N_temp_grid` | Temperatures at which to report the fitted forcing curve |
-| `use_threading`, `grainsize` | int, int | Within-chain parallelism. Use `0` and `1`. Threading (`use_threading = 1`) needs the CmdStan backend; the stanli backend raises an error |
+| `N_temp_grid`, `temp_grid` | int, `N_temp_grid` | Optional. Temperatures at which to report the fitted forcing curve (default: whole degrees spanning the data) |
+| `use_threading`, `grainsize` | int, int | Optional, default `0` and `1`. Within-chain parallelism (`use_threading = 1`) needs the CmdStan backend; the stanli backend raises an error. With tidy data, passing `threads_per_chain` to `fit()` with the CmdStan backend turns it on |
 
-`tests/data/testdata.json` is a complete example, simulated by `scripts/simulate_testdata.py` from the known parameter values in `tests/data/testdata_truth.json`.
+</details>
+
+### Predictions
+
+`predict()` returns predicted event days in the same day numbers as the input, as a pandas DataFrame in one of two shapes.
+
+**Every draw** (default): one row per posterior draw (index `draw`, chains concatenated) and one column per plant, in the order of the `events` rows. The columns are labelled with a MultiIndex of the site-year column(s), `genotype` and the `events` index:
+
+```python
+>>> model.predict(seed=2)          # events indexed by plant
+site        A               ...
+year     2024               ...
+genotype   G1        G2     ...
+plant     P01  P02  P03  P04 ...
+draw
+0         193  191  203  193 ...
+1         191  196  197  197 ...
+```
+
+Use this for anything beyond a summary, for example `pred.xs("G1", level="genotype", axis=1)` for one genotype or `pred.to_numpy()` for a plain `(n_draws, n_plants)` array.
+
+**Summary** (`summarize=True`): one row per plant, with the `events` table (same index and columns, so the observed `event` is included when given) plus the predictive `pred_mean`, `pred_median`, and `pred_lower` and `pred_upper`, the bounds of the central `interval` (default 0.9, so the 5% and 95% quantiles):
+
+```python
+>>> model.predict(seed=2, summarize=True)
+      site  year genotype  precursor  event   pred_mean  pred_median  pred_lower  pred_upper
+plant
+P01      A  2024       G1        136    202  192.2      192.0        186.0       199.0
+...
+```
 
 ## Worked example
 
 [`examples/worked_example.py`](examples/worked_example.py) fits the model to the simulated test data, checks the fit and predicts flowering under a warmer climate. Run it with `pixi run example`. Below is a condensed version; the script also makes the figures.
 
 ```python
-import json
-import numpy as np
+import pandas as pd
 from phenosurv import ThreshSurvGDD
 
-data = json.load(open("tests/data/testdata.json"))
+events = pd.read_csv("tests/data/testdata_events.csv").set_index("plant")
+temps = pd.read_csv("tests/data/testdata_temps.csv")
 
-model = ThreshSurvGDD().fit(data, seed=1)
+model = ThreshSurvGDD().fit(events, temps, site_year=["site", "year"], seed=1)
 print(model.diagnose())
+print(model.genotypes)                      # ['G1', 'G2', 'G3']: Psi0[1] is G1, ...
 print(model.summary().loc[["T_base", "sigma", "Psi0[1]", "Psi0[2]", "Psi0[3]"]])
 
-pred_obs = model.predict(seed=2)            # retrodict the observed events
+# Retrodict the observed events: one row per plant with its observed day
+# and the predictive median and 90% interval.
+pred_obs = model.predict(seed=2, summarize=True)
 
-warm = {k: v for k, v in data.items() if k != "events"}
-warm["obs_temps"] = [t + 2.0 for t in data["obs_temps"]]
-pred_warm = model.predict(warm, seed=3)     # new data: same sites and plantings, +2 °C
+# New data: same sites and plantings, every day 2 °C warmer.
+warm_temps = temps.assign(temp=temps["temp"] + 2.0)
+pred_warm = model.predict(events.drop(columns="event"), warm_temps,
+                          seed=3, summarize=True)
+print((pred_warm["pred_median"] - pred_obs["pred_median"]).groupby(events["genotype"]).median())
 ```
 
-**The data.** Four site-years of daily temperature (top of each panel) and, below it, one row per plant: two plants of each of three genotypes, each drawn as a bar from planting (the precursor) to flowering (the event). The shaded area is the forcing the model accumulates, degrees above `T_base` each day. Flowering comes later in the cooler site-years 3 and 4, because forcing builds up more slowly there.
+**The data.** Two sites in each of two years. Each panel shows the site-year's daily temperature and, below it, one row per plant: two plants of each of three genotypes, each drawn as a bar from planting (the precursor) to flowering (the event). The shaded area is the forcing the model accumulates, degrees above `T_base` each day. Flowering comes later at the cooler site B, because forcing builds up more slowly there.
 
 ![Daily temperature per site-year with each plant's planting-to-flowering interval](docs/figures/data.png)
 
@@ -143,11 +229,11 @@ pred_warm = model.predict(warm, seed=3)     # new data: same sites and plantings
 | `Psi0[2]` | 1060 | 1073 (66) |
 | `Psi0[3]` | 759 | 758 (51) |
 
-**Retrodictive check.** Predicting the data the model was fitted to shows whether it reproduces what was observed. Observed flowering days fall near the 1:1 line, and 23 of 24 lie inside their 90% predictive intervals (about 22 would be expected):
+**Retrodictive check.** Predicting the data the model was fitted to shows whether it reproduces what was observed. With `summarize=True` the observed day sits next to its prediction, so the check is one line: `((pred_obs.event >= pred_obs.pred_lower) & (pred_obs.event <= pred_obs.pred_upper)).sum()`. Observed flowering days fall near the 1:1 line, and 23 of 24 lie inside their 90% predictive intervals (about 22 would be expected):
 
 ![Observed against predicted flowering day with 90% intervals](docs/figures/retrodictive.png)
 
-**Predicting new data.** With every day 2 °C warmer, the model predicts earlier flowering for every plant: a median of about 10 to 12 days earlier for genotypes 1 and 2, and 6 days earlier for genotype 3, which needs less forcing. Cooler site-years shift more, because a 2 °C rise is a larger fraction of their daily forcing.
+**Predicting new data.** With every day 2 °C warmer, the model predicts earlier flowering for every plant: a median of about 10 to 12 days earlier for genotypes 1 and 2, and 6 days earlier for genotype 3, which needs less forcing. Plants at the cooler site B shift more, because a 2 °C rise is a larger fraction of their daily forcing.
 
 ![Predicted flowering day under observed and +2 °C temperatures, per event](docs/figures/prediction.png)
 
@@ -156,6 +242,7 @@ pred_warm = model.predict(warm, seed=3)     # new data: same sites and plantings
 
 ```
 src/phenosurv/thresh_surv_gdd.py   ThreshSurvGDD class (the Python API)
+src/phenosurv/_data.py             input checks and conversion to the Stan data layout
 src/phenosurv/_backends.py         stanli and CmdStan sampling backends
 src/phenosurv/stan/                Stan models vendored from phenostan; do not edit (see CONTRIBUTING)
 tests/                             unittest suite and simulated test data

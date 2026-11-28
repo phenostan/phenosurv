@@ -1,6 +1,5 @@
 """Threshold survival model with growing-degree-day (GDD) forcing."""
 
-import json
 import os
 from importlib.resources import files
 
@@ -9,6 +8,7 @@ import pandas as pd
 import stanli
 
 from phenosurv._backends import make_backend
+from phenosurv._data import load_data
 
 # Data fields the Stan prediction function needs to locate each event.
 _INDEX_FIELDS = (
@@ -32,9 +32,12 @@ class ThreshSurvGDD:
             and CmdStan, and is checked and compiled here, before fitting.
 
     Example:
-        >>> model = ThreshSurvGDD().fit("tests/data/testdata.json", seed=1)
+        >>> events = pd.read_csv("tests/data/testdata_events.csv")
+        >>> temps = pd.read_csv("tests/data/testdata_temps.csv")
+        >>> model = ThreshSurvGDD().fit(
+        ...     events, temps, site_year=["site", "year"], seed=1)
         >>> print(model.diagnose())
-        >>> pred = model.predict(seed=2)   # (n_draws, N) predicted event days
+        >>> model.predict(seed=2, summarize=True)  # one row per plant
     """
 
     def __init__(self, backend: str = "stanli"):
@@ -42,8 +45,11 @@ class ThreshSurvGDD:
         self._backend = make_backend(backend, self.stan_file)
         self.backend = self._backend.name
         self._predict_fn = None
+        self._prepared = None
         self.fit_obj = None
         self.data = None
+        self.genotypes = None
+        self.site_year = None
 
     @property
     def model(self):
@@ -56,7 +62,10 @@ class ThreshSurvGDD:
 
     def fit(
         self,
-        data: dict | str | os.PathLike,
+        data: pd.DataFrame | dict | str | os.PathLike,
+        temps: pd.DataFrame | None = None,
+        *,
+        site_year: str | list[str] = "site_year",
         chains: int = 4,
         iter_warmup: int = 1000,
         iter_sampling: int = 1000,
@@ -70,8 +79,17 @@ class ThreshSurvGDD:
         Calling `fit()` again replaces the previous fit.
 
         Args:
-            data (dict | str | PathLike): Data dict, or a path to a JSON file,
-                in the layout described in the README.
+            data (DataFrame | dict | str | PathLike): Either a DataFrame of
+                events, one row per plant, with columns for its site-year,
+                `genotype`, `precursor` day and `event` day (extra columns
+                are allowed); or data already in the Stan layout, as a dict
+                or a path to a JSON file. See the README's Data format.
+            temps (DataFrame | None): Daily temperatures, one row per
+                site-year per day, with columns for the site-year, `doy` and
+                `temp`. Required with a DataFrame of events; not used with
+                Stan-layout data.
+            site_year (str | list[str]): Column, or columns, identifying a
+                site-year in both data frames, e.g. ["site", "year"].
             chains (int): Number of MCMC chains.
             iter_warmup (int): Warmup iterations per chain.
             iter_sampling (int): Sampling iterations (draws) per chain.
@@ -86,9 +104,14 @@ class ThreshSurvGDD:
             self: The instance, so methods can be chained.
 
         Raises:
-            ValueError: If threading is requested with the stanli backend.
+            TypeError: If the data are not of a supported type.
+            ValueError: If the data are invalid (the message names the
+                problem), or threading is requested with the stanli backend.
         """
-        data = self._load_data(data)
+        prepared = load_data(data, temps, site_year=site_year)
+        data = prepared.stan
+        if "threads_per_chain" in kwargs and self._backend.name == "cmdstan":
+            data["use_threading"] = 1
         self.fit_obj = self._backend.sample(
             data,
             chains=chains,
@@ -98,7 +121,10 @@ class ThreshSurvGDD:
             show_progress=show_progress,
             **kwargs,
         )
+        self._prepared = prepared
         self.data = data
+        self.genotypes = prepared.genotypes
+        self.site_year = prepared.site_year
         return self
 
     def _check_is_fitted(self):
@@ -131,41 +157,76 @@ class ThreshSurvGDD:
 
     def predict(
         self,
-        data: dict | str | os.PathLike | None = None,
+        data: pd.DataFrame | dict | str | os.PathLike | None = None,
+        temps: pd.DataFrame | None = None,
+        *,
         seed: int | None = None,
-    ) -> np.ndarray:
+        summarize: bool = False,
+        interval: float = 0.9,
+    ) -> pd.DataFrame:
         """
-        Predicts event days (day of year) from the fitted posterior.
+        Predicts event days from the fitted posterior.
 
         For every posterior draw, each event gets a forcing threshold drawn
         from logistic(Psi0[genotype], sigma), and its predicted day is the
         first day on which forcing accumulated from its precursor day reaches
-        that threshold (the last day of its site-year if never reached). The
-        day search is the model's own Stan function `predict_event_days`,
-        called through stanli, so the model is not refit and the result does
-        not depend on the backend used to fit.
+        that threshold (the last day of its temperature series if never
+        reached). The day search is the model's own Stan function
+        `predict_event_days`, called through stanli, so the model is not refit
+        and the result does not depend on the backend used to fit.
 
         Args:
-            data (dict | str | PathLike | None): Data in the same format as
-                for `fit()`. `events` may be omitted, since it is what is
-                being predicted. Defaults to the data the model was fitted to.
+            data (DataFrame | dict | str | PathLike | None): Events to
+                predict, in the same format as for `fit()` (with `temps` for
+                a DataFrame). The event day may be omitted, since it is what
+                is being predicted; if given, it is carried through to the
+                summary as the observed day. Genotypes must be ones the model
+                was fitted to. Defaults to the data the model was fitted to.
+            temps (DataFrame | None): Daily temperatures, for a DataFrame of
+                events. Site-years may be new ones.
             seed (int | None): Random seed for the threshold draws.
+            summarize (bool): Return one row per event instead of every draw.
+            interval (float): Width of the predictive interval reported when
+                `summarize=True`, between 0 and 1 (0.9 gives the 5% and 95%
+                quantiles).
 
         Returns:
-            np.ndarray: Integer array of shape (n_draws, N). Rows are
-                posterior draws (chains concatenated); columns are events, in
-                the order they appear in `data`.
+            pd.DataFrame: With `summarize=False`, an integer table of
+                predicted days with one row per posterior draw (index `draw`,
+                chains concatenated) and one column per event, in the order
+                of the input rows. Columns are a MultiIndex of the site-year
+                column(s), `genotype` and the events' index (`event_id` if it
+                has no name).
+                With `summarize=True`, the input events (same index and
+                columns) plus `pred_mean`, `pred_median`, `pred_lower` and
+                `pred_upper`, the predictive mean, median and `interval`
+                bounds. Days are in the same day numbers as the input.
         """
         self._check_is_fitted()
-        data = self._load_data(self.data if data is None else data)
+        if summarize and not 0 < interval < 1:
+            raise ValueError(
+                f"interval must be between 0 and 1 (exclusive); got {interval}."
+            )
+        if data is None:
+            if temps is not None:
+                raise TypeError("temps was given without data.")
+            prepared = self._prepared
+        else:
+            prepared = load_data(
+                data, temps, site_year=self.site_year,
+                genotypes=self.genotypes, require_events=False,
+            )
+        stan = prepared.stan
 
         T_base = self._backend.draws(self.fit_obj, "T_base")
         Psi0 = self._backend.draws(self.fit_obj, "Psi0")
         sigma = self._backend.draws(self.fit_obj, "sigma")
-        genotype = np.asarray(data["genotype"], dtype=int) - 1
+        genotype = np.asarray(stan["genotype"], dtype=int) - 1
 
+        # Noise is drawn in the user's row order, then put in Stan order.
         rng = np.random.default_rng(seed)
         noise = rng.logistic(size=(T_base.shape[0], genotype.size))
+        noise = noise[:, prepared.order]
         thresholds = Psi0[:, genotype] + sigma[:, None] * noise
 
         if self._predict_fn is None:
@@ -173,17 +234,25 @@ class ThreshSurvGDD:
                 "predict_event_days_draws",
                 stan_code=self.stan_file.read_text(),
             )
-        pred = self._predict_fn(
-            **{k: data[k] for k in _INDEX_FIELDS},
+        pred_stan = np.asarray(self._predict_fn(
+            **{k: stan[k] for k in _INDEX_FIELDS},
             T_base=T_base,
             thresholds=thresholds,
-        )
-        return np.asarray(pred, dtype=int)
+        ), dtype=int) + prepared.offset
+        pred = np.empty_like(pred_stan)
+        pred[:, prepared.order] = pred_stan
 
-    @staticmethod
-    def _load_data(data) -> dict:
-        """Returns a shallow copy of `data` as a dict, reading it if a JSON path."""
-        if isinstance(data, (str, os.PathLike)):
-            with open(data) as f:
-                return json.load(f)
-        return dict(data)
+        if not summarize:
+            return pd.DataFrame(
+                pred,
+                index=pd.RangeIndex(pred.shape[0], name="draw"),
+                columns=prepared.labels,
+            )
+        q = (1 - interval) / 2
+        table = prepared.events.copy()
+        table["pred_mean"] = pred.mean(axis=0)
+        table["pred_median"] = np.median(pred, axis=0)
+        table["pred_lower"] = np.quantile(pred, q, axis=0)
+        table["pred_upper"] = np.quantile(pred, 1 - q, axis=0)
+        table.attrs["interval"] = interval
+        return table
