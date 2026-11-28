@@ -3,15 +3,6 @@
 /*                                                                             */
 /*     forcing(T) = max(T - T_base, 0)        (FU / day = degree-days)         */
 /*                                                                             */
-/* ########################################################################### */ 
-// #
-// # The code is copyright 2024 Michael Betancourt and licensed under the
-// # new BSD (3-clause) license:
-// #  https://opensource.org/licenses/BSD-3-Clause
-// #
-// # For more information see https://github.com/betanalpha/mcmc_diagnostics.
-// #
-// ############################################################################
 
 functions {
 
@@ -24,6 +15,88 @@ functions {
   real log_forcing(real T, real T_base) {
     if (T <= T_base) return negative_infinity();
     return log(T - T_base);
+  }
+
+  // PREDICTION FUNCTIONS
+  // Pure (no RNG) so interfaces can call them directly, e.g. stanli.Function,
+  // with thresholds drawn outside Stan. generated quantities uses the same code.
+  //
+  // An event is predicted on the first day d >= precursor on which forcing
+  // accumulated since the start of the precursor day reaches the threshold:
+  //
+  //     sum_{day=precursor}^{d} forcing(T_day) >= threshold
+  //
+  // i.e. the day during which the threshold is crossed. This is the rule the
+  // likelihood implies: an event on day e is scored with the forcing
+  // accumulated before day e, Psi = sum_{day=precursor}^{e-1} forcing(T_day),
+  // which is below the threshold, and the rate forcing(T_e) on day e. If the
+  // threshold is never reached, the site-year's last day is returned.
+
+  // First crossing day for one event. `accum` is the cumulative forcing of the
+  // whole site-year, so it never decreases and a bisection search is exact.
+  int first_crossing_day(vector accum, int precursor, real threshold) {
+    int n_days = rows(accum);
+    real target_forcing = threshold + (precursor > 1 ? accum[precursor - 1] : 0);
+    int lo = precursor;
+    int hi = n_days;
+    if (accum[n_days] < target_forcing) return n_days;
+    while (lo < hi) {
+      int mid = (lo + hi) %/% 2;
+      if (accum[mid] >= target_forcing) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    return lo;
+  }
+
+  // Predicted event day for every event, for one posterior draw.
+  array[] int predict_event_days(
+    array[] real obs_temps,
+    array[] int temp_start_idxs,
+    array[] int N_days,
+    array[] int precursor_events,
+    array[] int event_start_idxs,
+    array[] int N_events,
+    real T_base,
+    vector thresholds                       // forcing threshold for each event
+  ) {
+    array[num_elements(precursor_events)] int pred;
+    vector[num_elements(obs_temps)] daily_forcings
+      = fmax(to_vector(obs_temps) - T_base, 0);
+
+    for (i in 1:size(N_days)) {
+      vector[N_days[i]] accum
+        = cumulative_sum(segment(daily_forcings, temp_start_idxs[i], N_days[i]));
+      for (n in 1:N_events[i]) {
+        int trial = event_start_idxs[i] + n - 1;
+        pred[trial] = first_crossing_day(accum, precursor_events[trial],
+                                         thresholds[trial]);
+      }
+    }
+    return pred;
+  }
+
+  // Predicted event days for many posterior draws at once: one row of
+  // `thresholds` and one element of `T_base` per draw.
+  array[,] int predict_event_days_draws(
+    array[] real obs_temps,
+    array[] int temp_start_idxs,
+    array[] int N_days,
+    array[] int precursor_events,
+    array[] int event_start_idxs,
+    array[] int N_events,
+    vector T_base,
+    matrix thresholds
+  ) {
+    array[rows(thresholds), cols(thresholds)] int pred;
+    for (s in 1:rows(thresholds)) {
+      pred[s] = predict_event_days(obs_temps, temp_start_idxs, N_days,
+                                   precursor_events, event_start_idxs,
+                                   N_events, T_base[s], thresholds[s]');
+    }
+    return pred;
   }
 
   // PARALLEL PARTIAL SUM FUNCTION
@@ -197,6 +270,8 @@ generated quantities {
     forcings[t] = forcing(temp_grid[t], T_base);
 
   {
+    vector[N] thresholds;                   // per-event forcing threshold draws
+
     for (i in 1:N_site_years) {
       int temp_start_idx = temp_start_idxs[i];
       array[N_days[i]] real local_temps = obs_temps[temp_start_idx:temp_start_idx + N_days[i] - 1];
@@ -226,17 +301,13 @@ generated quantities {
         real log_dPsidt = log_forcing(local_temps[event_day], T_base);
         log_lik[trial]  = logistic_lpdf(Psi_obs | Psi0[g], sigma) + log_dPsidt;
 
-        // retrodicted event day
-        real init_forcing = accum_forcings[precursor];
-        real l = logistic_rng(Psi0[g], sigma);
-        pred_events[trial] = N_days[i];
-        for (d in precursor:N_days[i]) {
-          if (accum_forcings[d] - init_forcing >= l) {
-            pred_events[trial] = d;
-            break;
-          }
-        }
+        thresholds[trial] = logistic_rng(Psi0[g], sigma);
       }
     }
+
+    // retrodicted event days (see predict_event_days)
+    pred_events = predict_event_days(obs_temps, temp_start_idxs, N_days,
+                                     precursor_events, event_start_idxs,
+                                     N_events, T_base, thresholds);
   }
 }
