@@ -5,7 +5,7 @@ description = "Python interface to the phenostan phenological models."
 readme = "README.md"
 requires-python = ">=3.11"
 authors = [{ name = "Miles Moore", email = "milesalanmoore@gmail.com" }]
-dependencies = ["cmdstanpy>=1.2"]
+dependencies = ["cmdstanpy>=1.2", "stanli>=0.32.0"]
 
 [build-system]
 requires = ["hatchling"]

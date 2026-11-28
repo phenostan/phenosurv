@@ -198,6 +198,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/linux-64/zeromq-4.3.5-h901266b_12.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/zlib-ng-2.3.3-hce19668_1.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/zstd-1.5.7-hb78ec9c_7.conda
+      - pypi: https://files.pythonhosted.org/packages/aa/a7/4e3ac3ba70a78696473bf8dc10232d65b031f2626dc17bddb2766a81d25b/stanli-0.32.0-py3-none-manylinux_2_28_x86_64.whl
       - pypi: ./
       osx-64:
       - conda: https://conda.anaconda.org/conda-forge/osx-64/_openmp_mutex-4.5-8_kmp_llvm.conda
@@ -354,6 +355,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-64/zeromq-4.3.5-h5dbc3f3_12.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/zlib-ng-2.3.3-h646e873_1.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/zstd-1.5.7-hbc1a06c_7.conda
+      - pypi: https://files.pythonhosted.org/packages/e5/be/988cb9c17a718fdb6b2457b4eb01e3f3b31b20c21650943e163da8f5376b/stanli-0.32.0-py3-none-macosx_10_15_x86_64.whl
       - pypi: ./
       osx-arm64:
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/_openmp_mutex-4.5-8_kmp_llvm.conda
@@ -510,6 +512,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/zeromq-4.3.5-h6eb0046_12.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/zlib-ng-2.3.3-h31dac16_1.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/zstd-1.5.7-hf451053_7.conda
+      - pypi: https://files.pythonhosted.org/packages/5c/15/01de089a2ff8d40eb44f7bb19bbfa5f3aab4f45d7e7b6d2c73f6a2ffb67a/stanli-0.32.0-py3-none-macosx_11_0_arm64.whl
       - pypi: ./
       win-64:
       - conda: https://conda.anaconda.org/conda-forge/win-64/_openmp_mutex-4.5-20_gnu.conda
@@ -666,6 +669,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/win-64/zlib-1.3.2-hfd05255_3.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/zlib-ng-2.3.3-h0261ad2_1.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/zstd-1.5.7-h534d264_7.conda
+      - pypi: https://files.pythonhosted.org/packages/f9/26/93cf7e5f1cc034d70aa872a49d48e3bf230b945a37be2cc470dd0abaf1e1/stanli-0.32.0-py3-none-win_amd64.whl
       - pypi: ./
 packages:
 - conda: https://conda.anaconda.org/conda-forge/linux-64/_openmp_mutex-4.5-20_gnu.conda
@@ -6212,9 +6216,10 @@ packages:
 - pypi: ./
   name: phenosurv
   version: 0.1.0
-  sha256: 5cc114b48958eebdcb04cb37a62c65e65ec8aec91219b4226b62d002f7408125
+  sha256: 416b8e673ccf5f3f03e8fa695963422deb6e53b3f13fbec3486de6153cfa61df
   requires_dist:
   - cmdstanpy>=1.2
+  - stanli>=0.32.0
   requires_python: '>=3.11'
 - conda: https://conda.anaconda.org/conda-forge/linux-64/pillow-13.0.0-py314h50bfbbb_0.conda
   sha256: aeda7a8059d38e81a266b95dda651f07bab6fc2512581101b4225f1f89f8ac31
@@ -7081,6 +7086,34 @@ packages:
   - pkg:pypi/stanio?source=hash-mapping
   size: 13565
   timestamp: 1734581732441
+- pypi: https://files.pythonhosted.org/packages/5c/15/01de089a2ff8d40eb44f7bb19bbfa5f3aab4f45d7e7b6d2c73f6a2ffb67a/stanli-0.32.0-py3-none-macosx_11_0_arm64.whl
+  name: stanli
+  version: 0.32.0
+  sha256: f8d903b0aa27b003e61c004024eb514aa28cd28fa3a5d0cd1e0d80627ebd32b5
+  requires_dist:
+  - numpy>=1.22
+  requires_python: '>=3.9'
+- pypi: https://files.pythonhosted.org/packages/aa/a7/4e3ac3ba70a78696473bf8dc10232d65b031f2626dc17bddb2766a81d25b/stanli-0.32.0-py3-none-manylinux_2_28_x86_64.whl
+  name: stanli
+  version: 0.32.0
+  sha256: 22b83c8e04a0f6db0d345dfe7a926abcdc580e767ac3a8e9b7bd9e5b487f7598
+  requires_dist:
+  - numpy>=1.22
+  requires_python: '>=3.9'
+- pypi: https://files.pythonhosted.org/packages/e5/be/988cb9c17a718fdb6b2457b4eb01e3f3b31b20c21650943e163da8f5376b/stanli-0.32.0-py3-none-macosx_10_15_x86_64.whl
+  name: stanli
+  version: 0.32.0
+  sha256: 80651367142c056e8f356a7bac06a0698a3f322f08069c61f81c61410e5e23a2
+  requires_dist:
+  - numpy>=1.22
+  requires_python: '>=3.9'
+- pypi: https://files.pythonhosted.org/packages/f9/26/93cf7e5f1cc034d70aa872a49d48e3bf230b945a37be2cc470dd0abaf1e1/stanli-0.32.0-py3-none-win_amd64.whl
+  name: stanli
+  version: 0.32.0
+  sha256: 966c38138978648c14552cfdbadd103f953aafbd009ec1382c2f3d3cb846f05d
+  requires_dist:
+  - numpy>=1.22
+  requires_python: '>=3.9'
 - conda: https://conda.anaconda.org/conda-forge/noarch/sysroot_linux-64-2.17-h0157908_18.conda
   sha256: 69ab5804bdd2e8e493d5709eebff382a72fab3e9af6adf93a237ccf8f7dbd624
   md5: 460eba7851277ec1fd80a1a24080787a
