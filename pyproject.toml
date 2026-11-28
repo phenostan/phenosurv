@@ -5,7 +5,13 @@ description = "Python interface to the phenostan phenological models."
 readme = "README.md"
 requires-python = ">=3.11"
 authors = [{ name = "Miles Moore", email = "milesalanmoore@gmail.com" }]
-dependencies = ["cmdstanpy>=1.2", "stanli>=0.32.0"]
+# The default backend, stanli, needs no C++ toolchain.
+dependencies = ["numpy>=1.22", "pandas>=2", "stanli>=0.32.0"]
+
+[project.optional-dependencies]
+# Optional CmdStan backend: ThreshSurvGDD(backend="cmdstan"). CmdStan itself
+# and a C++ toolchain must also be installed (e.g. conda-forge `cmdstan`).
+cmdstan = ["cmdstanpy>=1.2"]
 
 [build-system]
 requires = ["hatchling"]
@@ -20,17 +26,31 @@ packages = ["src/phenosurv"]
 channels = ["conda-forge"]
 platforms = ["osx-arm64", "osx-64", "linux-64", "win-64"]
 
-# conda-forge packages: CmdStan ships here with its C++ toolchain.
+# conda-forge packages for every environment. stanli and phenosurv's other
+# runtime dependencies come from [project.dependencies] above.
 [tool.pixi.dependencies]
 python = ">=3.11"
-cmdstanpy = ">=1.2"
-cmdstan = "*"
+numpy = ">=1.22"
+pandas = ">=2"
 ipykernel = ">=7.4.0,<8"
 matplotlib = ">=3.11.2,<4"
 
 # Install phenosurv itself in editable mode so `import phenosurv` uses src/.
 [tool.pixi.pypi-dependencies]
 phenosurv = { path = ".", editable = true }
+
+# Optional CmdStan backend: CmdStan ships on conda-forge with its C++ toolchain
+# (about 1 GB), so it lives in its own environment.
+[tool.pixi.feature.cmdstan.dependencies]
+cmdstanpy = ">=1.2"
+cmdstan = "*"
+
+# `pixi install` / `pixi run ...` use the small stanli-only environment;
+# `pixi run -e cmdstan ...` adds CmdStan. The shared solve group keeps the
+# packages both environments have at identical versions.
+[tool.pixi.environments]
+default = { solve-group = "main" }
+cmdstan = { features = ["cmdstan"], solve-group = "main" }
 
 [tool.pixi.tasks]
 test = "python -m unittest discover -s tests -t . -v"
