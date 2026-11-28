@@ -1,3 +1,3 @@
-source: ../phenostan
-ref: predict-event-days
-commit: f90eb981d751d684ca5c96ca162eaf73f63a4295
+source: https://github.com/phenostan/phenostan.git
+ref: main
+commit: 1d101a7bdf3d05dda413f8ae9519db7be6b0db2a
