@@ -10,7 +10,9 @@ import importlib.util
 import inspect
 import io
 import json
+import os
 import sys
+import tempfile
 import unittest
 from importlib.resources import files
 from pathlib import Path
@@ -103,6 +105,48 @@ class TestCmdStanBackendChecks(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "CmdStan"):
                 ThreshSurvGDD(backend="cmdstan")
             compile_model.assert_not_called()
+
+
+class TestCmdStanBuildCache(unittest.TestCase):
+    """CmdStan executables link to their environment's libraries, so each
+    environment (and model version) needs its own build, outside the
+    possibly read-only package directory."""
+
+    def setUp(self):
+        from phenosurv._backends import cmdstan_build_dir
+        self.build_dir = cmdstan_build_dir
+        self.root = Path("cache-root")
+        self.args = dict(code="model {}", cmdstan_path="/cmdstan-2.40",
+                         prefix="/envs/a", root=self.root)
+
+    def test_same_inputs_give_same_directory(self):
+        self.assertEqual(
+            self.build_dir(**self.args), self.build_dir(**self.args)
+        )
+
+    def test_directory_is_under_cache_root(self):
+        self.assertEqual(self.build_dir(**self.args).parent, self.root)
+
+    def test_directory_changes_with_environment_cmdstan_or_model(self):
+        base = self.build_dir(**self.args)
+        for key, value in (
+            ("prefix", "/envs/b"),
+            ("cmdstan_path", "/cmdstan-2.41"),
+            ("code", "model { }"),
+        ):
+            with self.subTest(changed=key):
+                self.assertNotEqual(
+                    self.build_dir(**dict(self.args, **{key: value})), base
+                )
+
+    @needs_cmdstan
+    def test_executable_is_built_in_cache_not_package(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            os.environ, {"PHENOSURV_CACHE_DIR": tmp}
+        ):
+            exe = Path(ThreshSurvGDD(backend="cmdstan").model.exe_file)
+            self.assertTrue(exe.resolve().is_relative_to(Path(tmp).resolve()))
+            self.assertTrue(exe.is_file())
 
 
 class TestStanliThreading(unittest.TestCase):
