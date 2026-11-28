@@ -9,7 +9,14 @@ Thanks for helping build phenosurv! This guide covers the development environmen
 
 ## Local setup
 
-We use [pixi](https://pixi.sh) to manage the development environment. One command installs Python, [CmdStan](https://mc-stan.org/docs/cmdstan-guide/) (including the C++ compiler it needs) and every other dependency, at the exact versions recorded in `pixi.lock`. You don't need conda, a virtual environment or `cmdstanpy.install_cmdstan()`.
+We use [pixi](https://pixi.sh) to manage the development environment. One command installs Python, [stanli](https://github.com/seantalts/stanli) (the default backend, no C++ compiler needed) and every other dependency, at the exact versions recorded in `pixi.lock`. You don't need conda or a virtual environment.
+
+There are two environments:
+
+- `default` (about 0.5 GB): stanli only. `pixi install` and `pixi run ...` use it.
+- `cmdstan` (about 1.4 GB): adds the optional CmdStan backend, with CmdStan and its C++ compiler from conda-forge. Use it with `pixi run -e cmdstan ...`. Don't call `cmdstanpy.install_cmdstan()`.
+
+CI runs the tests in both. Tests that need CmdStan are skipped in `default`, so run `pixi run -e cmdstan test` before opening a pull request that touches the CmdStan backend.
 
 1. **Install pixi** (once per computer):
 
@@ -30,11 +37,12 @@ We use [pixi](https://pixi.sh) to manage the development environment. One comman
    cd phenosurv
    pixi install
    ```
-   The first install downloads CmdStan and a compiler, so it can take a few minutes. The environment lives in `.pixi/` inside the repo and doesn't affect anything else on your computer.
+   The environment lives in `.pixi/` inside the repo and doesn't affect anything else on your computer. To also install the CmdStan environment, run `pixi install -e cmdstan` (this downloads CmdStan and a compiler, so it can take a few minutes).
 
 3. **Check that everything works:**
    ```sh
-   pixi run test      # unit tests
+   pixi run test               # unit tests (CmdStan tests skipped)
+   pixi run -e cmdstan test    # unit tests including the CmdStan backend
    pixi run example   # end-to-end fit, diagnose and predict (examples/worked_example.py)
    ```
 
@@ -43,6 +51,7 @@ We use [pixi](https://pixi.sh) to manage the development environment. One comman
 | What | Command |
 | --- | --- |
 | Run all tests | `pixi run test` |
+| Run all tests, including the CmdStan backend | `pixi run -e cmdstan test` |
 | Run one test file | `pixi run python -m unittest tests.test_thresh_surv_gdd -v` |
 | Run one test | `pixi run python -m unittest tests.test_thresh_surv_gdd.TestThreshSurvGDDPrintCode.test_print_code_writes_to_stdout` |
 | Run the worked example and regenerate `docs/figures/` | `pixi run example` |
@@ -75,7 +84,7 @@ Then pick the next behavior and repeat.
 
 ### What makes a good test here
 
-- **Test behavior, not implementation.** Check what a user of phenosurv sees: return values, printed output, raised errors. Don't assert on how the code calls cmdstanpy internally, so the implementation can change without rewriting tests.
+- **Test behavior, not implementation.** Check what a user of phenosurv sees: return values, printed output, raised errors. Don't assert on how the code calls stanli or cmdstanpy internally, so the implementation can change without rewriting tests.
 - **One behavior per test**, with a name that says what it checks: `test_can_instantiate_without_data` beats `test_model_2`. When a test fails, its name should tell you what broke.
 - **Keep tests fast.** Compiling a Stan model or running MCMC takes seconds to minutes. Most tests should check behavior that doesn't need either, so the whole suite stays quick enough to run after every change.
 - **Bug fixes start with a test.** Before fixing a bug, write a test that reproduces it and fails. The fix is done when that test passes, and the test keeps the bug from coming back.
@@ -88,7 +97,7 @@ Then pick the next behavior and repeat.
 
 ## Reviewing code
 
-You don't need to know Stan or Bayesian statistics to review most of phenosurv: the Python layer is a thin wrapper around [cmdstanpy](https://mc-stan.org/cmdstanpy/), and the README has a short glossary of the terms used. The Stan models themselves are reviewed in [phenostan](https://github.com/phenostan/phenostan), not here.
+You don't need to know Stan or Bayesian statistics to review most of phenosurv: the Python layer is a thin wrapper around [stanli](https://github.com/seantalts/stanli) (and, optionally, [cmdstanpy](https://mc-stan.org/cmdstanpy/)), and the README has a short glossary of the terms used. The Stan models themselves are reviewed in [phenostan](https://github.com/phenostan/phenostan), not here.
 
 **Get the code running first.** Check out the branch, then run `pixi install`, `pixi run test` and `pixi run example`. If any of these fail on your machine, that is itself a useful finding.
 

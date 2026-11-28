@@ -4,117 +4,181 @@ import json
 import os
 from importlib.resources import files
 
-# pyrefly: ignore[missing-import]
-import cmdstanpy
 import numpy as np
 import pandas as pd
+import stanli
+
+from phenosurv._backends import make_backend
+
+# Data fields the Stan prediction function needs to locate each event.
+_INDEX_FIELDS = (
+    "obs_temps", "temp_start_idxs", "N_days",
+    "precursor_events", "event_start_idxs", "N_events",
+)
 
 
 class ThreshSurvGDD:
-    def __init__(self):
+    """
+    Threshold survival model with growing-degree-day forcing.
+
+    From each plant's precursor day (e.g. planting), every day adds forcing
+    max(T - T_base, 0) degree-days, and the event (e.g. flowering) happens
+    on the day accumulated forcing crosses a plant-specific threshold.
+
+    Args:
+        backend (str): "stanli" (default) runs the model with stanli, which
+            needs no C++ toolchain. "cmdstan" uses CmdStan through cmdstanpy;
+            it needs the optional extra (pip install "phenosurv[cmdstan]")
+            and CmdStan, and is checked and compiled here, before fitting.
+
+    Example:
+        >>> model = ThreshSurvGDD().fit("tests/data/testdata.json", seed=1)
+        >>> print(model.diagnose())
+        >>> pred = model.predict(seed=2)   # (n_draws, N) predicted event days
+    """
+
+    def __init__(self, backend: str = "stanli"):
         self.stan_file = files("phenosurv") / "stan" / "thresh-surv-gdd.stan"
-        self.model = cmdstanpy.CmdStanModel(
-            stan_file=self.stan_file,
-            )
+        self._backend = make_backend(backend, self.stan_file)
+        self.backend = self._backend.name
+        self._predict_fn = None
         self.fit_obj = None
         self.data = None
+
+    @property
+    def model(self):
+        """The backend's model object (for stanli, built when fitting)."""
+        return self._backend.model
 
     def print_code(self):
         """Print the model's Stan code."""
         print(self.stan_file.read_text())
 
     def fit(
-        self, 
-        data: dict,
+        self,
+        data: dict | str | os.PathLike,
         chains: int = 4,
         iter_warmup: int = 1000,
         iter_sampling: int = 1000,
-        **kwargs):
+        seed: int | None = None,
+        show_progress: bool = True,
+        **kwargs,
+    ):
         """
-        Fits the Stan model to the provided `data` using the No-U-Turn-Sampler 
-        variant of Hamiltonian Monte Carlo via `cmdstanpy`. 
+        Fits the model to `data` with the No-U-Turn Sampler (NUTS).
+
+        Calling `fit()` again replaces the previous fit.
 
         Args:
-            data (dict): Dictionary of data inputs required by the Stan model.
+            data (dict | str | PathLike): Data dict, or a path to a JSON file,
+                in the layout described in the README.
             chains (int): Number of MCMC chains.
-            iter_warmup (int): Number of warmup iterations per chain.
-            iter_sampling (int): Number of sampling iterations per chain.
-            **kwargs: Additional arguments passed to cmdstanpy.CmdStanModel.sample()
+            iter_warmup (int): Warmup iterations per chain.
+            iter_sampling (int): Sampling iterations (draws) per chain.
+            seed (int | None): Random seed, for reproducible fits.
+            show_progress (bool): Show sampler progress.
+            **kwargs: Passed to the backend's sampler, with that backend's
+                argument names: stanli.Model.sample (e.g. `delta`,
+                `max_depth`) or cmdstanpy.CmdStanModel.sample (e.g.
+                `adapt_delta`, `max_treedepth`).
 
         Returns:
-            self: Returns the instance so methods can be chained. 
-        """
+            self: The instance, so methods can be chained.
 
-        self.data = data
-        self.fit_obj = self.model.sample(
-            data=data,
+        Raises:
+            ValueError: If threading is requested with the stanli backend.
+        """
+        data = self._load_data(data)
+        self.fit_obj = self._backend.sample(
+            data,
             chains=chains,
             iter_warmup=iter_warmup,
             iter_sampling=iter_sampling,
-            **kwargs
+            seed=seed,
+            show_progress=show_progress,
+            **kwargs,
         )
+        self.data = data
         return self
-    
+
     def _check_is_fitted(self):
-        """Internal helper to ensure the model has been fitted...
-        """
-        if self.fit_obj == None:
-            raise RuntimeError("Model has not been fitted. Call .fit() first...")
+        """Raises RuntimeError unless the model has been fitted."""
+        if self.fit_obj is None:
+            raise RuntimeError("Model has not been fitted. Call .fit() first.")
 
     def diagnose(self) -> str:
         """
-        Runs cmdtan's built-in diagnostics for HMC/NUTS, etc.
+        Checks whether the sampler ran well enough to trust the results:
+        divergences, tree depth, E-BFMI, R-hat and effective sample size.
 
         Returns:
-            str: Daignostic output message.
+            str: The backend's diagnostic report.
         """
         self._check_is_fitted()
-        return self.fit_obj.diagnose()
+        return self._backend.diagnose(self.fit_obj)
 
-    def predict(self, data: dict | str | os.PathLike | None = None, **kwargs) -> np.ndarray:
+    def summary(self) -> pd.DataFrame:
+        """
+        Summarizes the posterior distribution of every model quantity.
+
+        Returns:
+            pd.DataFrame: One row per quantity, with the same columns for
+                every backend: Mean, MCSE, StdDev, 5%, 50%, 95%, ESS_bulk,
+                ESS_tail, R_hat.
+        """
+        self._check_is_fitted()
+        return self._backend.summary(self.fit_obj)
+
+    def predict(
+        self,
+        data: dict | str | os.PathLike | None = None,
+        seed: int | None = None,
+    ) -> np.ndarray:
         """
         Predicts event days (day of year) from the fitted posterior.
 
-        For every posterior draw, the model accumulates forcing from each
-        event's precursor day and draws a forcing threshold, giving one
-        predicted event day per draw. Uses cmdstanpy's standalone generated
-        quantities, so the model is not refit.
+        For every posterior draw, each event gets a forcing threshold drawn
+        from logistic(Psi0[genotype], sigma), and its predicted day is the
+        first day on which forcing accumulated from its precursor day reaches
+        that threshold (the last day of its site-year if never reached). The
+        day search is the model's own Stan function `predict_event_days`,
+        called through stanli, so the model is not refit and the result does
+        not depend on the backend used to fit.
 
         Args:
             data (dict | str | PathLike | None): Data in the same format as
-                for `fit()` (a dict or a path to a JSON file). `events` may be
-                omitted, since it is what is being predicted. Defaults to the
-                data the model was fitted to.
-            **kwargs: Additional arguments passed to
-                cmdstanpy.CmdStanModel.generate_quantities() (e.g. `seed`).
+                for `fit()`. `events` may be omitted, since it is what is
+                being predicted. Defaults to the data the model was fitted to.
+            seed (int | None): Random seed for the threshold draws.
 
         Returns:
-            np.ndarray: Integer array of shape (n_draws, N) of predicted event
-                days, one column per event in `data`.
+            np.ndarray: Integer array of shape (n_draws, N). Rows are
+                posterior draws (chains concatenated); columns are events, in
+                the order they appear in `data`.
         """
         self._check_is_fitted()
         data = self._load_data(self.data if data is None else data)
-        if "events" not in data:
-            data["events"] = self._placeholder_events(data)
 
-        gq = self.model.generate_quantities(
-            data=data,
-            previous_fit=self.fit_obj,
-            **kwargs,
+        T_base = self._backend.draws(self.fit_obj, "T_base")
+        Psi0 = self._backend.draws(self.fit_obj, "Psi0")
+        sigma = self._backend.draws(self.fit_obj, "sigma")
+        genotype = np.asarray(data["genotype"], dtype=int) - 1
+
+        rng = np.random.default_rng(seed)
+        noise = rng.logistic(size=(T_base.shape[0], genotype.size))
+        thresholds = Psi0[:, genotype] + sigma[:, None] * noise
+
+        if self._predict_fn is None:
+            self._predict_fn = stanli.Function(
+                "predict_event_days_draws",
+                stan_code=self.stan_file.read_text(),
+            )
+        pred = self._predict_fn(
+            **{k: data[k] for k in _INDEX_FIELDS},
+            T_base=T_base,
+            thresholds=thresholds,
         )
-        return np.asarray(gq.stan_variable("pred_events")).astype(int)
-    def summary(self) -> pd.DataFrame:
-        """
-        Generates a summary table of the posterior distribution
-
-        Returns: 
-        pd.DataFrame: Summary statistics (Mean, MCSE, StdDev, qantiles, 
-            N_eff, R_hat).
-        """
-        self._check_is_fitted()
-        return self.fit_obj.summary()
-
-        
+        return np.asarray(pred, dtype=int)
 
     @staticmethod
     def _load_data(data) -> dict:
@@ -123,20 +187,3 @@ class ThreshSurvGDD:
             with open(data) as f:
                 return json.load(f)
         return dict(data)
-
-    @staticmethod
-    def _placeholder_events(data: dict) -> list[int]:
-        """
-        Dummy event days for prediction when `events` are unknown.
-
-        The Stan program needs `events` to compute `log_lik`, which is ignored
-        by `predict()`; `pred_events` does not depend on them. Each placeholder
-        is the day after the precursor, capped at the site-year's last day.
-        """
-        events = []
-        for start, n_events, n_days in zip(
-            data["event_start_idxs"], data["N_events"], data["N_days"]
-        ):
-            for trial in range(start - 1, start - 1 + n_events):
-                events.append(min(data["precursor_events"][trial] + 1, n_days))
-        return events

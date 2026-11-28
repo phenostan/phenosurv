@@ -12,6 +12,13 @@ on:
 jobs:
   tests:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # default: stanli only (what `pip install phenosurv` gets).
+        # cmdstan: adds the optional CmdStan backend and its toolchain.
+        environment: [default, cmdstan]
+    name: tests (${{ matrix.environment }})
     steps:
       - name: Check out the repository
         uses: actions/checkout@v7
@@ -19,10 +26,11 @@ jobs:
       - name: Set up the pixi environment
         uses: prefix-dev/setup-pixi@v0.11.0
         with:
+          environments: ${{ matrix.environment }}
           # Fail if pixi.lock is out of date with pyproject.toml, so CI tests
           # exactly the environment contributors get from `pixi install`.
           locked: true
           cache: true
 
       - name: Unit tests
-        run: pixi run test
+        run: pixi run -e ${{ matrix.environment }} test

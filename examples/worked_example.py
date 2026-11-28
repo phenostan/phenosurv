@@ -56,7 +56,7 @@ genotype = np.array(data["genotype"])
 site_year = np.repeat(np.arange(data["N_site_years"]), data["N_events"])
 
 # --- 2. Fit and diagnose ------------------------------------------------------
-model = ThreshSurvGDD()           # compiles the Stan model on first use
+model = ThreshSurvGDD()           # stanli backend: no C++ compiler needed
 model.fit(data, seed=1)
 print(model.diagnose())
 summary = model.summary()
@@ -145,7 +145,9 @@ params = [("T_base", "$T_{base}$ (°C)", truth["T_base"], INK_2),
 params += [(f"Psi0[{g + 1}]", f"$\\Psi_0$, genotype {g + 1} (degree-days)",
             truth["Psi0"][g], GENO_COLORS[g]) for g in range(data["N_geno"])]
 fig, axes = plt.subplots(1, len(params), figsize=(13, 2.8))
-draws = model.fit_obj.draws_pd()
+# fit_obj is the backend's own fit object; a stanli Fit returns every draw
+# of a column by name, chains concatenated.
+draws = model.fit_obj
 for ax, (name, label, true, color) in zip(axes, params):
     ax.hist(draws[name], bins=40, color=color, alpha=0.85, edgecolor="white", linewidth=0.5)
     ax.axvline(true, color=INK, lw=2)
