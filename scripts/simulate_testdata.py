@@ -1,8 +1,11 @@
 """Simulate a small dataset from the thresh-surv-gdd model for the test suite.
 
-Writes two files to tests/data/ (or --out-dir):
+Writes four files to tests/data/ (or --out-dir):
 
-    testdata.json        Stan data for thresh-surv-gdd.stan (ready for cmdstanpy)
+    testdata_events.csv  one row per plant: site, year, plant, genotype,
+                         precursor and event day (the tidy layout fit() takes)
+    testdata_temps.csv   one row per site-year day: site, year, doy, temp
+    testdata.json        the same data in the Stan layout of thresh-surv-gdd.stan
     testdata_truth.json  the parameter values the data were simulated from
 
 Run through pixi:
@@ -30,6 +33,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 OUT_DIR = Path(__file__).resolve().parent.parent / "tests" / "data"
 
@@ -116,6 +120,31 @@ def simulate(rng, n_site_years, n_geno, reps):
     return data, truth
 
 
+def site_year_labels(n_site_years):
+    """(site, year) label for each site-year: sites A, B, ... crossed with
+    years 2024, 2025, so 4 site-years are A-2024, A-2025, B-2024, B-2025."""
+    return [(chr(ord("A") + i // 2), 2024 + i % 2) for i in range(n_site_years)]
+
+
+def to_tidy(data):
+    """The Stan-layout `data` as tidy (events, temps) data frames."""
+    labels = site_year_labels(data["N_site_years"])
+    temps, events = [], []
+    for i, (site, year) in enumerate(labels):
+        t0 = data["temp_start_idxs"][i] - 1
+        for d in range(data["N_days"][i]):
+            temps.append((site, year, d + 1, data["obs_temps"][t0 + d]))
+        e0 = data["event_start_idxs"][i] - 1
+        for n in range(e0, e0 + data["N_events"][i]):
+            events.append((site, year, f"P{n + 1:02d}",
+                           f"G{data['genotype'][n]}",
+                           data["precursor_events"][n], data["events"][n]))
+    events = pd.DataFrame(events, columns=[
+        "site", "year", "plant", "genotype", "precursor", "event"])
+    temps = pd.DataFrame(temps, columns=["site", "year", "doy", "temp"])
+    return events, temps
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--seed", type=int, default=20261103)
@@ -130,6 +159,9 @@ def main():
     truth["seed"] = args.seed
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
+    events, temps = to_tidy(data)
+    events.to_csv(args.out_dir / "testdata_events.csv", index=False)
+    temps.to_csv(args.out_dir / "testdata_temps.csv", index=False)
     (args.out_dir / "testdata.json").write_text(json.dumps(data) + "\n")
     (args.out_dir / "testdata_truth.json").write_text(json.dumps(truth, indent=2) + "\n")
     print(f"Wrote {data['N']} events across {data['N_site_years']} site-years to {args.out_dir}")
