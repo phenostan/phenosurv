@@ -11,7 +11,7 @@ Most existing phenological modeling software in Python and R contain process mod
   - Weibull hazards
   - Log Logistic hazards
 
-> **Status:** work in progress (prerelease, not yet on PyPI). One model, `ThreshSurvGDD`, is available. The API is being built test-first and may change. This package started as part of a class project on software engineering for scientists. In this class, we are learning to use industry standard best practices and generative artificial intelligence (gen-A.I) tools in thoughtful ways to develop scientifc software. Review the AI-POLICY.md file to read more about our view on responsible gen-AI use in scientific software development.
+> **Status:** early release (v0.1.0, not yet on PyPI). One model, `ThreshSurvGDD`, is available. The API is being built test-first and may change in later 0.x releases; see [CHANGELOG.md](CHANGELOG.md) for what changed in each release. This package started as part of a class project on software engineering for scientists. In this class, we are learning to use industry standard best practices and generative artificial intelligence (gen-A.I) tools in thoughtful ways to develop scientifc software. Review the AI-POLICY.md file to read more about our view on responsible gen-AI use in scientific software development.
 
 ### Model Overview
 
@@ -46,7 +46,8 @@ Use `pixi run python ...` for single commands or enter the environment with `pix
 ### Alternative: pip
 
 ```sh
-pip install git+https://github.com/phenostan/phenosurv.git
+pip install git+https://github.com/phenostan/phenosurv.git          # latest
+pip install "git+https://github.com/phenostan/phenosurv.git@v0.1.0" # a specific release
 ```
 
 This installs phenosurv with stanli, numpy and pandas. Wheels for stanli exist for macOS, Linux and Windows, so nothing is compiled. The worked example also needs `matplotlib`.
